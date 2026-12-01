@@ -74,7 +74,7 @@ API-key nodig).
   context = Korte beschrijving en de belangrijkste regels van het project.
   afspraken = CLAUDE.md
   ```
-- **Model:** standaard `gemini-3.8-flash-high`; een ander met `GEMINI_REVIEW_MODEL=<slug>`
+- **Model:** standaard `gemini-4-hydrogen-high`; een ander met `GEMINI_REVIEW_MODEL=<slug>`
   (lijst: `agy models`). Welke modellen er zijn, bepaalt de server per abonnement: met
   Google AI Pro horen daar ook Gemini 4 Argon en Claude 5.5 bij. Staan die er niet, dan ziet
   de CLI het account niet als AI Pro.

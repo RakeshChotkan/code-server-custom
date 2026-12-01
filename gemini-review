@@ -17,7 +17,7 @@ gebruiken. Werkt in een git-repository.
 
 Opties: --opnieuw (cache negeren), --parallel N (standaard 2), --droog (alleen tonen
 welke aanroepen en hoe groot, zonder Gemini aan te roepen).
-Model: GEMINI_REVIEW_MODEL (standaard gemini-3.8-flash-high; lijst: agy models).
+Model: GEMINI_REVIEW_MODEL (standaard gemini-4-hydrogen-high; lijst: agy models).
 
 Zuinig met tokens: elke aanroep kost ~13.000 tokens vaste overhead, dus zo min mogelijk,
 zo groot mogelijke aanroepen (tot ~110 KB code, de grens van één argument); geen diff-
@@ -53,7 +53,7 @@ import threading
 
 AGY = next((p for p in ("/usr/local/bin/agy", os.path.expanduser("~/.local/bin/agy"))
             if os.access(p, os.X_OK)), "agy")
-MODEL = os.environ.get("GEMINI_REVIEW_MODEL", "gemini-3.8-flash-high")
+MODEL = os.environ.get("GEMINI_REVIEW_MODEL", "gemini-4-hydrogen-high")
 VERSIE = "2"                    # verhogen als de prompts veranderen: de cache vervalt dan
 MAX_DEEL = 110000               # bytes code per aanroep (één argument mag max. 128 KB zijn)
 TIJD = 20 * 60                  # seconden per aanroep
