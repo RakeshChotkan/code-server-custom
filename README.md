@@ -86,6 +86,27 @@ API-key nodig).
   3 niet ingelogd of quotum op (stopt meteen, ook de lopende aanroepen).
 - Quotum bekijken: `agy -p "/usage"`.
 
+## ChatGPT (Codex CLI)
+
+Het image bevat ook de Codex CLI van OpenAI (`codex`, uit npm). Daarmee doet ChatGPT
+hetzelfde werk als Gemini, op het ChatGPT Plus-abonnement (geen API-sleutel nodig).
+
+- Eén keer inloggen: `codex login --device-auth` in een terminal, open de getoonde URL, log
+  in met het ChatGPT-account en vul de code in. De login staat in `~/.codex` (op `/config`)
+  en blijft dus bewaard bij een nieuw image. Controleren: `codex login status`.
+- **`chatgpt-review`** (een link naar `gemini-review`, of `gemini-review --chatgpt`) kent
+  precies dezelfde opdrachten en opties als hierboven. Het rapport staat ook in
+  `.git/gemini-review/`; de cache is apart per model.
+- **Alleen lezen.** `codex exec` draait met `--sandbox read-only` en `--ephemeral` (er
+  blijft geen sessie bewaard); de prompt gaat via stdin. Het antwoord volgt hetzelfde
+  JSON-schema (`--output-schema`, in de strikte vorm die OpenAI eist).
+- **Beide laten reviewen:** draai `gemini-review` en `chatgpt-review` en voeg samen met
+  `gemini-review --samenvoegen Gemini=<map>/bevindingen.json ChatGPT=<map>/bevindingen.json`.
+- **Model:** standaard het standaardmodel van codex; een ander met
+  `CHATGPT_REVIEW_MODEL=<naam>`.
+- Exitcode 3 betekent ook hier niet ingelogd of quotum op (het Plus-plan heeft een limiet
+  per paar uur en per week).
+
 ## Claude-sessies terugvinden
 
 `claude-sessies` (Python, alleen de standaardbibliotheek) maakt eerdere Claude Code-sessies doorzoekbaar, ook als ze

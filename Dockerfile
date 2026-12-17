@@ -38,9 +38,16 @@ RUN npx -y playwright@1 install-deps chromium \
 RUN curl -fsSL https://antigravity.google/cli/install.sh | HOME=/root bash -s -- --dir /usr/local/bin \
  && rm -rf /root/.cache/antigravity /root/.gemini
 
+# Codex CLI van OpenAI: ChatGPT met het ChatGPT Plus-abonnement (geen API-sleutel). Uit npm
+# (controleert de integriteit van de download); de wekelijkse build haalt de nieuwste versie.
+# Eén keer inloggen met 'codex login --device-auth'; de login staat in ~/.codex (op /config).
+RUN npm install -g @openai/codex \
+ && rm -rf /root/.npm /root/.codex
+
 # gemini-review (Python, standaardbibliotheek): Gemini reviewt wijzigingen, de hele code of een
-# voorstel (alleen lezen)
+# voorstel (alleen lezen). Als chatgpt-review (of met --chatgpt) doet ChatGPT dat via codex.
 COPY --chmod=755 gemini-review /usr/local/bin/gemini-review
+RUN ln -s gemini-review /usr/local/bin/chatgpt-review
 
 # claude-sessies (Python, standaardbibliotheek): eerdere Claude Code-sessies doorzoeken, lezen en
 # exporteren; webpagina via code-server op /proxy/8765/ (dienst in /custom-services.d, zie README)
@@ -52,5 +59,6 @@ RUN python3 -c 'import pyte, coverage, curses' \
  && node --version && npm --version \
  && vermin --version && flake8 --version && pandoc --version | head -1 \
  && HOME=/root agy --version && gemini-review --help > /dev/null \
+ && HOME=/root codex --version && chatgpt-review --help > /dev/null \
  && claude-sessies --help > /dev/null \
- && rm -rf /root/.gemini
+ && rm -rf /root/.gemini /root/.codex

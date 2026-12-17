@@ -3,6 +3,10 @@
 Alleen lezen: agy draait in plan-modus, krijgt alle code in de prompt en hoeft geen tools te
 gebruiken. Werkt in een git-repository.
 
+Met --chatgpt (of aangeroepen als chatgpt-review) doet ChatGPT het werk, via de Codex CLI
+(codex exec, sandbox alleen lezen) op het ChatGPT-abonnement. Alles hieronder werkt dan
+hetzelfde; cache en rapporten staan in dezelfde map, de cache apart per model.
+
     gemini-review                      de niet-gecommitte wijzigingen (ook nieuwe bestanden)
     gemini-review <git-diff-args>      bv. --cached, of main...HEAD -- ttool tests
     gemini-review --alles              de hele codebase (paden uit .gemini-review)
@@ -18,6 +22,7 @@ gebruiken. Werkt in een git-repository.
 Opties: --opnieuw (cache negeren), --parallel N (standaard 2), --droog (alleen tonen
 welke aanroepen en hoe groot, zonder Gemini aan te roepen).
 Model: GEMINI_REVIEW_MODEL (standaard gemini-4-hydrogen-high; lijst: agy models).
+ChatGPT: CHATGPT_REVIEW_MODEL (standaard het standaardmodel van codex, uit ~/.codex/config.toml).
 
 Zuinig met tokens: elke aanroep kost ~13.000 tokens vaste overhead, dus zo min mogelijk,
 zo groot mogelijke aanroepen (tot ~110 KB code, de grens van één argument); geen diff-
@@ -53,7 +58,42 @@ import threading
 
 AGY = next((p for p in ("/usr/local/bin/agy", os.path.expanduser("~/.local/bin/agy"))
             if os.access(p, os.X_OK)), "agy")
-MODEL = os.environ.get("GEMINI_REVIEW_MODEL", "gemini-4-hydrogen-high")
+CODEX = next((p for p in ("/usr/local/bin/codex", os.path.expanduser("~/.local/bin/codex"))
+              if os.access(p, os.X_OK)), "codex")
+_OPTIES = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv[1:] else sys.argv[1:]
+CHATGPT = os.path.basename(sys.argv[0]).startswith("chatgpt") or "--chatgpt" in _OPTIES
+
+
+def codex_model():
+    """Het model dat codex gebruikt, met de versie van codex erbij (een update kan het
+    standaardmodel veranderen): voor de cachesleutel."""
+    model = os.environ.get("CHATGPT_REVIEW_MODEL", "")
+    if not model:
+        try:
+            import tomllib
+            thuis = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+            with open(os.path.join(thuis, "config.toml"), "rb") as f:
+                model = str(tomllib.load(f).get("model", ""))
+        except FileNotFoundError:
+            pass
+        except Exception:               # onleesbaar: model onbekend
+            return None
+    try:
+        versie = subprocess.run([CODEX, "--version"], capture_output=True, text=True,
+                                timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return "chatgpt:%s:%s" % (versie or "?", model or "standaard") if versie else None
+
+
+if CHATGPT:
+    NAAM = "ChatGPT"
+    MODEL = os.environ.get("CHATGPT_REVIEW_MODEL", "")
+    MODEL_SLEUTEL = codex_model()       # None: model onbekend, dan geen cache
+else:
+    NAAM = "Gemini"
+    MODEL = os.environ.get("GEMINI_REVIEW_MODEL", "gemini-4-hydrogen-high")
+    MODEL_SLEUTEL = MODEL
 VERSIE = "2"                    # verhogen als de prompts veranderen: de cache vervalt dan
 MAX_DEEL = 110000               # bytes code per aanroep (één argument mag max. 128 KB zijn)
 TIJD = 20 * 60                  # seconden per aanroep
@@ -210,7 +250,8 @@ def bundel(stukken):
 
 def bestand_sleutel(context, pad):
     inhoud = lees(pad) or ""
-    return hashlib.sha256("\0".join((VERSIE, MODEL, context, pad, inhoud)).encode()).hexdigest()
+    return hashlib.sha256("\0".join((VERSIE, str(MODEL_SLEUTEL), context, pad, inhoud))
+                          .encode()).hexdigest()
 
 
 def schoon_pad(naam):
@@ -412,13 +453,16 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
     if len(prompt.encode()) > MAX_PROMPT:
         raise RuntimeError("prompt te groot (%d KB, max. %d KB); maak de invoer kleiner"
                            % (len(prompt.encode()) // 1024, MAX_PROMPT // 1024))
-    sleutel = hashlib.sha256((VERSIE + MODEL + json.dumps(schema) + prompt).encode()).hexdigest()
-    cpad = os.path.join(cache, sleutel + ".json")
-    if os.path.exists(cpad) and not opnieuw:
+    sleutel = hashlib.sha256((VERSIE + str(MODEL_SLEUTEL) + json.dumps(schema) + prompt)
+                             .encode()).hexdigest()
+    cpad = os.path.join(cache, sleutel + ".json") if MODEL_SLEUTEL else None
+    if cpad and os.path.exists(cpad) and not opnieuw:
         with open(cpad, encoding="utf-8") as f:
             data = json.load(f)
         bewaar(map_, naam, data)
         return data["structured_output"], data.get("usage", {}), True
+    if CHATGPT:
+        return vraag_codex(prompt, schema, map_, naam, cpad)
     fout, vraagtekst = "", prompt
     for _ in range(2):
         if GESTOPT.is_set():
@@ -428,8 +472,7 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
                               "%dm" % (TIJD // 60), "-p", vraagtekst],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, start_new_session=True)
-        with SLOT:
-            LOPEND.add(p)
+        registreer(p)
         try:
             # stdout is alleen de JSON; stderr (waarschuwingen, meldingen) apart
             uit, err = (x.decode("utf-8", "replace") for x in p.communicate(timeout=TIJD + 60))
@@ -473,6 +516,113 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
             vraagtekst = prompt + ("\n\nLET OP: je vorige antwoord was te lang. Geef nu hooguit "
                                    "8 bevindingen, met elk probleem en voorstel in één zin.")
     raise RuntimeError(fout)
+
+
+def streng(schema):
+    """Structured outputs van OpenAI eisen additionalProperties: false en alle velden
+    verplicht; zo'n kopie van het schema."""
+    if isinstance(schema, dict):
+        s = {k: streng(v) for k, v in schema.items()}
+        if s.get("type") == "object":
+            s["additionalProperties"] = False
+            s["required"] = sorted(s.get("properties", {}))
+        return s
+    if isinstance(schema, list):
+        return [streng(v) for v in schema]
+    return schema
+
+
+def vraag_codex(prompt, schema, map_, naam, cpad):
+    """Eén aanroep van codex exec (ChatGPT); zelfde uitvoer als vraag(). De prompt gaat via
+    stdin, de sandbox staat op alleen lezen en er blijft geen sessie bewaard."""
+    spad = os.path.join(map_, naam + ".schema.json")
+    opad = os.path.join(map_, naam + ".antwoord.json")
+    with open(spad, "w", encoding="utf-8") as f:
+        json.dump(streng(schema), f)
+    cmd = [CODEX, "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+           "--color", "never", "--json", "--output-schema", spad, "-o", opad, "-C", os.getcwd()]
+    if MODEL:
+        cmd += ["--model", MODEL]
+    fout, vraagtekst = "", prompt
+    for _ in range(2):
+        if GESTOPT.is_set():
+            raise Stop("gestopt")
+        if os.path.exists(opad):
+            os.remove(opad)
+        p = subprocess.Popen(cmd + ["-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True)
+        registreer(p)
+        try:
+            uit, err = (x.decode("utf-8", "replace")
+                        for x in p.communicate(vraagtekst.encode(), timeout=TIJD + 60))
+        except subprocess.TimeoutExpired:
+            stop_proces(p)
+            p.communicate()
+            fout = "time-out na %d minuten" % (TIJD // 60)
+            continue
+        finally:
+            with SLOT:
+                LOPEND.discard(p)
+        if GESTOPT.is_set():
+            raise Stop("gestopt")
+        # stdout: JSONL-gebeurtenissen; het verbruik staat in turn.completed, meldingen in
+        # error / turn.failed
+        verbruik, meldingen = {}, []
+        for regel in uit.splitlines():
+            try:
+                ev = json.loads(regel)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "turn.completed":
+                u = ev.get("usage") or {}
+                for k in ("input_tokens", "cached_input_tokens", "output_tokens"):
+                    verbruik[k] = verbruik.get(k, 0) + (u.get(k) or 0)
+                verbruik["total_tokens"] = (verbruik.get("input_tokens", 0)
+                                            + verbruik.get("output_tokens", 0))
+            elif ev.get("type") in ("error", "turn.failed"):
+                meldingen.append(json.dumps(ev, ensure_ascii=False))
+        antwoord = None
+        if p.returncode == 0 and os.path.exists(opad):
+            with open(opad, encoding="utf-8") as f:
+                tekst = f.read()
+            try:                        # alleen een volledig antwoord volgens het schema
+                antwoord = json.loads(tekst)
+            except ValueError:
+                antwoord = None
+        if (isinstance(antwoord, dict)
+                and all(isinstance(antwoord.get(k), list) for k in schema["required"])):
+            data = {"status": "SUCCESS", "structured_output": antwoord, "usage": verbruik,
+                    "model": MODEL_SLEUTEL}
+            bewaar(map_, naam, data)
+            if cpad:
+                with open(cpad, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+            return antwoord, verbruik, False
+        melding = ("\n".join(meldingen) + "\n" + err).strip()
+        if re.search(r"not logged in|codex login|401 Unauthorized|token.{0,40}(expired|invalid)|"
+                     r"refresh token", melding, re.I):
+            raise Stop("niet ingelogd: start 'codex login --device-auth' in een terminal en log "
+                       "in met het ChatGPT-account")
+        if re.search(r"usage limit|quota|rate.?limit|\b429\b|too many requests", melding, re.I):
+            raise Stop("quotum op of te veel verzoeken: %s" % melding[-300:])
+        fout = "exit %s: %s" % (p.returncode, melding[-300:] or "geen volledig antwoord")
+        if re.search(r"max_output_tokens|output token limit|incomplete", melding, re.I):
+            vraagtekst = prompt + ("\n\nLET OP: je vorige antwoord was te lang. Geef nu hooguit "
+                                   "8 bevindingen, met elk probleem en voorstel in één zin.")
+    raise RuntimeError(fout)
+
+
+def registreer(p):
+    """Neem een gestart proces op in LOPEND; is er intussen gestopt, dan meteen beëindigen
+    (anders valt het buiten het opruimen in main en loopt het door tot de time-out)."""
+    with SLOT:
+        if GESTOPT.is_set():
+            stop_proces(p)
+            p.wait()
+            raise Stop("gestopt")
+        LOPEND.add(p)
 
 
 def stop_proces(p):
@@ -619,6 +769,8 @@ def main(argv):
         a = argv[i]
         if a == "--alles":
             modus = "alles"
+        elif a == "--chatgpt":
+            pass                        # al verwerkt bij het opstarten (CHATGPT)
         elif a == "--opnieuw":
             opnieuw = True
         elif a == "--droog":
@@ -711,7 +863,7 @@ def main(argv):
         for b in bestanden:
             sleutels[b] = bestand_sleutel(inst["context"], b)
             cpad = os.path.join(bcache, sleutels[b] + ".json")
-            if os.path.exists(cpad) and not opnieuw:
+            if MODEL_SLEUTEL and os.path.exists(cpad) and not opnieuw:
                 with open(cpad, encoding="utf-8") as f:
                     bekend += json.load(f)
                 ongewijzigd += 1
@@ -748,11 +900,11 @@ def main(argv):
         for n, p, s, _ in taken:
             print("  %-10s %4d KB" % (n, len(p.encode()) // 1024))
         print("gemini-review: %d aanroep(en), model %s (droog: niets verstuurd)%s"
-              % (len(taken), MODEL, ", %d bestanden ongewijzigd (uit cache)" % ongewijzigd
+              % (len(taken), MODEL_SLEUTEL, ", %d bestanden ongewijzigd (uit cache)" % ongewijzigd
                  if ongewijzigd else ""))
         return 0
     print("gemini-review: %d aanroep(en), model %s, map %s%s"
-          % (len(taken), MODEL, map_, "; %d bestanden ongewijzigd (uit cache)" % ongewijzigd
+          % (len(taken), MODEL_SLEUTEL, map_, "; %d bestanden ongewijzigd (uit cache)" % ongewijzigd
              if ongewijzigd else ""), flush=True)
     resultaten, fouten, tokens, uit_cache = list(bekend), [], 0, 0
     per_bestand, mislukt = {}, set()        # --alles: bevindingen per bestand, voor de cache
@@ -794,21 +946,21 @@ def main(argv):
     # Cache per bestand: alleen bestanden waarvan elk deel gelukt is (een groot bestand kan
     # over meer delen verdeeld zijn).
     for pad, lijst in per_bestand.items():
-        if pad not in mislukt:
+        if pad not in mislukt and MODEL_SLEUTEL:
             with open(os.path.join(bcache, sleutels[pad] + ".json"), "w", encoding="utf-8") as f:
                 json.dump(lijst, f, ensure_ascii=False)
 
     nu = datetime.datetime.now().strftime("%d-%m-%Y %H:%M")
     commit = git("rev-parse", "--short", "HEAD").strip() if heeft_commit() else "(geen commit)"
-    kop = ["Model: %s · commit %s · %s" % (MODEL, commit, nu),
+    kop = ["Model: %s · commit %s · %s" % (MODEL_SLEUTEL, commit, nu),
            "Aanroepen: %d (%d uit cache) · tokens deze keer: %d" % (len(taken), uit_cache, tokens)]
     if ongewijzigd:
         kop.append("Ongewijzigde bestanden uit de cache: %d" % ongewijzigd)
     if fouten:
         kop.append("**Mislukt:** " + "; ".join(fouten))
-    titel = {"advies": "Second opinion van Gemini op %s" % voorstel,
-             "alles": "Review van de hele codebase door Gemini",
-             "diff": "Review van de wijzigingen door Gemini"}[modus]
+    titel = {"advies": "Second opinion van %s op %s" % (NAAM, voorstel),
+             "alles": "Review van de hele codebase door %s" % NAAM,
+             "diff": "Review van de wijzigingen door %s" % NAAM}[modus]
     pad, uniek = rapport(map_, titel, resultaten, kop)
     print("gemini-review: %d punt(en), %d tokens, rapport: %s" % (len(uniek), tokens, pad))
     if modus != "alles":
