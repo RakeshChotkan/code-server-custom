@@ -463,8 +463,11 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
         return data["structured_output"], data.get("usage", {}), True
     if CHATGPT:
         return vraag_codex(prompt, schema, map_, naam, cpad)
-    fout, vraagtekst = "", prompt
-    for _ in range(2):
+    # Twee pogingen voor een mislukt of te lang antwoord; wachten op een snelheidslimiet
+    # (hooguit één keer) telt daar niet bij
+    fout, vraagtekst, gewacht, over = "", prompt, False, 2
+    while over > 0:
+        over -= 1
         if GESTOPT.is_set():
             raise Stop("gestopt")
         p = subprocess.Popen([AGY, "--model", MODEL, "--mode", "plan", "--output-format", "json",
@@ -505,9 +508,9 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
         if re.search(r"Authentication required|authentication (failed|timed out)", melding):
             raise Stop("niet ingelogd: start 'agy' in een terminal en log in met het "
                        "Google-account met Google AI Pro")
-        if re.search(r"RESOURCE_EXHAUSTED|quota (exceeded|exhausted|reached)|"
-                     r"rate.?limit|\b429\b", melding, re.I):
-            raise Stop("quotum op of te veel verzoeken: %s" % melding[-300:])
+        if limiet(melding, gewacht):
+            gewacht, over = True, over + 1
+            continue
         fout = ("status %s: %s" % (data.get("status"), melding[-300:]) if data
                 else melding[-300:] or "geen uitvoer")
         if re.search(r"output token limit|cut off", melding, re.I):
@@ -516,6 +519,59 @@ def vraag(prompt, schema, map_, naam, cache, opnieuw):
             vraagtekst = prompt + ("\n\nLET OP: je vorige antwoord was te lang. Geef nu hooguit "
                                    "8 bevindingen, met elk probleem en voorstel in één zin.")
     raise RuntimeError(fout)
+
+
+QUOTUM_OP = (r"RESOURCE_EXHAUSTED|quota (exceeded|exhausted|reached)|insufficient_quota|"
+             r"usage.?limit|exceeded your current quota")
+TE_SNEL = (r"rate.?limit|too many requests|(?:http|status|code|error)[\s:=/1.]{0,6}429\b|"
+           r"\b429\b\s*(?:too many|rate|resource)")
+MAX_WACHT = 300                 # seconden: langer wachten op een limiet heeft geen zin
+EENHEID = {"ms": 0.001, "h": 3600, "m": 60, "s": 1}
+
+
+def wachttijd(melding):
+    """De wachttijd in seconden die een limietmelding noemt ("try again in 1m30s",
+    "retry after 2 minutes", "Retry-After: 30"), of None."""
+    m = re.search(r"retry-after\W{0,3}(\d+(?:\.\d+)?)\s*(?![a-z])", melding, re.I)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(?:try again|retry)\D{0,15}((?:\d+(?:\.\d+)?\s*[a-z]+\s*){1,3})",
+                  melding, re.I)
+    if not m:
+        return None
+    totaal = None
+    for getal, eenheid in re.findall(r"(\d+(?:\.\d+)?)\s*(ms|milliseconds?|hours?|h|minutes?|"
+                                     r"mins?|m|seconds?|secs?|s)(?![a-z])", m.group(1), re.I):
+        e = eenheid.lower()
+        sleutel = "ms" if e.startswith("ms") or e.startswith("milli") else e[0]
+        totaal = (totaal or 0) + float(getal) * EENHEID[sleutel]
+    return totaal
+
+
+def limiet(melding, gewacht):
+    """Behandel een melding over een limiet. False: geen limiet. True: er is gewacht (een
+    korte snelheidslimiet, die maar één keer), probeer opnieuw. Stop: quotum op, de limiet
+    duurt te lang, of ook na wachten nog te snel."""
+    wacht = wachttijd(melding)
+    quotum = re.search(QUOTUM_OP, melding, re.I)
+    # Bij Google is RESOURCE_EXHAUSTED ook de status van een minuutlimiet: kort = tijdelijk
+    tijdelijk = re.search(TE_SNEL, melding, re.I) or (quotum and (
+        re.search(r"per.?minute|per.?min\b", melding, re.I)
+        or (wacht is not None and wacht <= MAX_WACHT)))
+    if not (tijdelijk or quotum):
+        return False
+    if tijdelijk and not gewacht and (wacht is None or wacht <= MAX_WACHT):
+        wacht = min(max(wacht or 60.0, 1.0), MAX_WACHT)
+        print("  te veel verzoeken: %g s wachten en opnieuw proberen" % round(wacht, 1),
+              flush=True)
+        if GESTOPT.wait(wacht):
+            raise Stop("gestopt")
+        return True
+    if not tijdelijk:
+        raise Stop("quotum op: %s" % melding[-300:])
+    if gewacht:
+        raise Stop("te veel verzoeken, ook na wachten: %s" % melding[-300:])
+    raise Stop("limiet, wachttijd te lang (%d min): %s" % (wacht // 60, melding[-300:]))
 
 
 def streng(schema):
@@ -543,8 +599,9 @@ def vraag_codex(prompt, schema, map_, naam, cpad):
            "--color", "never", "--json", "--output-schema", spad, "-o", opad, "-C", os.getcwd()]
     if MODEL:
         cmd += ["--model", MODEL]
-    fout, vraagtekst = "", prompt
-    for _ in range(2):
+    fout, vraagtekst, gewacht, over = "", prompt, False, 2      # zie vraag()
+    while over > 0:
+        over -= 1
         if GESTOPT.is_set():
             raise Stop("gestopt")
         if os.path.exists(opad):
@@ -601,12 +658,16 @@ def vraag_codex(prompt, schema, map_, naam, cpad):
                     json.dump(data, f)
             return antwoord, verbruik, False
         melding = ("\n".join(meldingen) + "\n" + err).strip()
-        if re.search(r"not logged in|codex login|401 Unauthorized|token.{0,40}(expired|invalid)|"
-                     r"refresh token", melding, re.I):
+        # Alleen ondubbelzinnige loginmeldingen: een netwerkfout bij het vernieuwen van de
+        # login is geen "niet ingelogd" (die valt hieronder onder een gewone fout)
+        if re.search(r"not logged in|not signed in|401 Unauthorized|"
+                     r"(refresh|access) token (has |was |is )?(expired|been revoked|revoked|"
+                     r"invalid)|(log|sign) in again|run\s+[`'\"]?codex login", melding, re.I):
             raise Stop("niet ingelogd: start 'codex login --device-auth' in een terminal en log "
                        "in met het ChatGPT-account")
-        if re.search(r"usage limit|quota|rate.?limit|\b429\b|too many requests", melding, re.I):
-            raise Stop("quotum op of te veel verzoeken: %s" % melding[-300:])
+        if limiet(melding, gewacht):
+            gewacht, over = True, over + 1
+            continue
         fout = "exit %s: %s" % (p.returncode, melding[-300:] or "geen volledig antwoord")
         if re.search(r"max_output_tokens|output token limit|incomplete", melding, re.I):
             vraagtekst = prompt + ("\n\nLET OP: je vorige antwoord was te lang. Geef nu hooguit "

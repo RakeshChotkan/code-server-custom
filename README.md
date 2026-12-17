@@ -83,7 +83,9 @@ API-key nodig).
   leest telt mee, en zelf lezen is duurder dan meegeven in de prompt.
 - **Te lang antwoord** ("output token limit"): de tweede poging vraagt om hooguit 8 punten.
 - **Exitcodes:** 0 gelukt, 1 een deel mislukt (staat in het rapport), 2 verkeerde aanroep,
-  3 niet ingelogd of quotum op (stopt meteen, ook de lopende aanroepen).
+  3 niet ingelogd of quotum op (stopt meteen, ook de lopende aanroepen). Een korte
+  snelheidslimiet ("rate limit", 429) is geen quotum op: dan wacht het script zo lang als de
+  melding zegt (standaard 60 s, hooguit 5 minuten) en probeert het één keer opnieuw.
 - Quotum bekijken: `agy -p "/usage"`.
 
 ## ChatGPT (Codex CLI)
