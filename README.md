@@ -6,11 +6,20 @@ systeem-Python pyte, vermin, flake8 en coverage (dekkingsmeting van de T-Tool-te
 Voor de website van OBD Chotkan ook Node.js 24 LTS en de systeembibliotheken van Playwright
 met Chromium; de browser zelf installeer je één keer met `npx playwright install chromium`
 (komt in `~/.cache/ms-playwright` op `/config`).
-GitHub Actions bouwt het image bij elke push en elke maandag (dan komt een nieuwe
-code-server-versie mee) en zet het op `ghcr.io/rakeshchotkan/code-server-custom:latest`.
+GitHub Actions bouwt het image bij elke push en elke zondagnacht (22:23 UTC; dan komen
+nieuwe versies van code-server, codex en agy mee) en zet het op
+`ghcr.io/rakeshchotkan/code-server-custom:latest`.
 
 Portainer: zet `image: ghcr.io/rakeshchotkan/code-server-custom:latest` en werk de stack
 bij met "Re-pull image" aan. Zet `PUID`/`PGID` op de eigenaar van de gekoppelde mappen.
+
+**Elke maandag om 05:00 automatisch bijgewerkt** door de dienst `onderhoud-code-server` in
+de stack `t-tool-onderhoud` (repo t-tool-runner, `onderhoud.yml`). Die haalt eerst het image
+binnen en rolt de stack `code-server` alleen opnieuw uit als het image nieuwer is en
+niemand bezig is: er mag in de laatste 10 minuten geen transcript van Claude Code
+(`~/.claude/projects`) of Codex (`~/.codex/sessions`) gewijzigd zijn. Anders probeert hij
+het elke 10 minuten opnieuw, tot 08:00; daarna slaat hij die week over. Lopende sessies
+worden bij het uitrollen afgebroken. Logboek: `docker logs code-server-onderhoud`.
 
 ## Gemini (Antigravity CLI)
 
