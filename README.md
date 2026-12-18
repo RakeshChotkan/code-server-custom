@@ -14,7 +14,7 @@ Portainer: zet `image: ghcr.io/rakeshchotkan/code-server-custom:latest` en werk 
 bij met "Re-pull image" aan. Zet `PUID`/`PGID` op de eigenaar van de gekoppelde mappen.
 
 **Elke maandag om 05:00 automatisch bijgewerkt** door de dienst `onderhoud-code-server` in
-de stack `t-tool-onderhoud` (repo t-tool-runner, `onderhoud.yml`). Die haalt eerst het image
+de stack `nas-onderhoud` (repo t-tool-runner, `onderhoud.yml`). Die haalt eerst het image
 binnen en rolt de stack `code-server` alleen opnieuw uit als het image nieuwer is en
 niemand bezig is: er mag in de laatste 10 minuten geen transcript van Claude Code
 (`~/.claude/projects`) of Codex (`~/.codex/sessions`) gewijzigd zijn. Anders probeert hij
